@@ -1,134 +1,113 @@
-import { createContext, useState } from "react";
-import axios from 'axios'
-import { toast } from 'react-toastify'
+import axios from 'axios';
+import { createContext, useState, useCallback, useMemo } from 'react';
+import { toast } from 'react-toastify';
 
+export const DoctorContext = createContext();
 
-export const DoctorContext = createContext()
+// 1. Create a centralized Axios instance for all doctor-related API calls
+const api = axios.create({
+    baseURL: import.meta.env.VITE_BACKEND_URL,
+});
 
 const DoctorContextProvider = (props) => {
+    // Initialize token from localStorage only once
+    const [dToken, setDToken] = useState(() => localStorage.getItem('dToken') || '');
+    const [appointments, setAppointments] = useState([]);
+    const [dashData, setDashData] = useState(null); // Use null for "not yet loaded"
+    const [profileData, setProfileData] = useState(null);
 
-    const backendUrl = import.meta.env.VITE_BACKEND_URL
+    // Use an interceptor to automatically add the auth token to every request
+    api.interceptors.request.use(config => {
+        // We read the token from localStorage here to ensure it's always the latest,
+        // especially if it's set in a different browser tab.
+        const token = localStorage.getItem('dToken');
+        if (token) {
+            config.headers.dToken = token;
+        }
+        return config;
+    }, error => Promise.reject(error));
 
-    const [dToken, setDToken] = useState(localStorage.getItem('dToken') ? localStorage.getItem('dToken') : '')
-    const [appointments, setAppointments] = useState([])
-    const [dashData, setDashData] = useState(false)
-    const [profileData, setProfileData] = useState(false)
-
-    // Getting Doctor appointment data from Database using API
-    const getAppointments = async () => {
+    // 2. Create a single, reusable function to handle all API logic
+    const handleApiRequest = useCallback(async (apiCall, onSuccess) => {
         try {
-
-            const { data } = await axios.get(backendUrl + '/api/doctor/appointments', { headers: { dToken } })
-
+            const { data } = await apiCall();
             if (data.success) {
-                setAppointments(data.appointments.reverse())
+                if (data.message) toast.success(data.message);
+                if (onSuccess) onSuccess(data);
             } else {
-                toast.error(data.message)
+                toast.error(data.message || 'An error occurred.');
             }
-
         } catch (error) {
-            console.log(error)
-            toast.error(error.message)
+            const errorMessage = error.response?.data?.message || error.message;
+            toast.error(errorMessage);
+            console.error("API Error:", error);
         }
-    }
+    }, []);
 
-    // Getting Doctor profile data from Database using API
-    const getProfileData = async () => {
-        try {
+    // 3. All your functions are now clean, simple, and easy to read
+    const getAppointments = useCallback(async () => {
+        await handleApiRequest(
+            () => api.get('/api/doctor/appointments'),
+            (data) => setAppointments(data.appointments.reverse())
+        );
+    }, [handleApiRequest]);
 
-            const { data } = await axios.get(backendUrl + '/api/doctor/profile', { headers: { dToken } })
-            console.log(data.profileData)
-            setProfileData(data.profileData)
+    const getProfileData = useCallback(async () => {
+        await handleApiRequest(
+            () => api.get('/api/doctor/profile'),
+            (data) => setProfileData(data.profileData)
+        );
+    }, [handleApiRequest]);
 
-        } catch (error) {
-            console.log(error)
-            toast.error(error.message)
-        }
-    }
-
-    // Function to cancel doctor appointment using API
-    const cancelAppointment = async (appointmentId) => {
-
-        try {
-
-            const { data } = await axios.post(backendUrl + '/api/doctor/cancel-appointment', { appointmentId }, { headers: { dToken } })
-
-            if (data.success) {
-                toast.success(data.message)
-                getAppointments()
-                // after creating dashboard
-                getDashData()
-            } else {
-                toast.error(data.message)
+    const getDashData = useCallback(async () => {
+        await handleApiRequest(
+            () => api.get('/api/doctor/dashboard'),
+            (data) => setDashData(data.dashData)
+        );
+    }, [handleApiRequest]);
+    
+    const cancelAppointment = useCallback(async (appointmentId) => {
+        await handleApiRequest(
+            () => api.post('/api/doctor/cancel-appointment', { appointmentId }),
+            () => { // On success, refresh the data
+                getAppointments();
+                getDashData();
             }
+        );
+    }, [handleApiRequest, getAppointments, getDashData]);
 
-        } catch (error) {
-            toast.error(error.message)
-            console.log(error)
-        }
-
-    }
-
-    // Function to Mark appointment completed using API
-    const completeAppointment = async (appointmentId) => {
-
-        try {
-
-            const { data } = await axios.post(backendUrl + '/api/doctor/complete-appointment', { appointmentId }, { headers: { dToken } })
-
-            if (data.success) {
-                toast.success(data.message)
-                getAppointments()
-                // Later after creating getDashData Function
-                getDashData()
-            } else {
-                toast.error(data.message)
+    const completeAppointment = useCallback(async (appointmentId) => {
+        await handleApiRequest(
+            () => api.post('/api/doctor/complete-appointment', { appointmentId }),
+            () => { // On success, refresh the data
+                getAppointments();
+                getDashData();
             }
+        );
+    }, [handleApiRequest, getAppointments, getDashData]);
 
-        } catch (error) {
-            toast.error(error.message)
-            console.log(error)
-        }
-
-    }
-
-    // Getting Doctor dashboard data using API
-    const getDashData = async () => {
-        try {
-
-            const { data } = await axios.get(backendUrl + '/api/doctor/dashboard', { headers: { dToken } })
-
-            if (data.success) {
-                setDashData(data.dashData)
-            } else {
-                toast.error(data.message)
-            }
-
-        } catch (error) {
-            console.log(error)
-            toast.error(error.message)
-        }
-
-    }
-
-    const value = {
-        dToken, setDToken, backendUrl,
+    // 4. useMemo optimizes performance by preventing unnecessary re-renders
+    const value = useMemo(() => ({
+        dToken,
+        setDToken,
         appointments,
         getAppointments,
         cancelAppointment,
         completeAppointment,
-        dashData, getDashData,
-        profileData, setProfileData,
+        dashData,
+        getDashData,
+        profileData,
         getProfileData,
-    }
+    }), [
+        dToken, appointments, dashData, profileData,
+        getAppointments, cancelAppointment, completeAppointment, getDashData, getProfileData
+    ]);
 
     return (
         <DoctorContext.Provider value={value}>
             {props.children}
         </DoctorContext.Provider>
-    )
+    );
+};
 
-
-}
-
-export default DoctorContextProvider
+export default DoctorContextProvider;
